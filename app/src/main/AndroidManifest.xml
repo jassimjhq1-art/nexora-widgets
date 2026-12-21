@@ -5,6 +5,7 @@
  <queries><intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent></queries>
  <application android:theme="@style/AppTheme" android:label="Nexora Download" android:extractNativeLibs="true" android:icon="@drawable/download_logo" android:allowBackup="false" android:supportsRtl="true" android:usesCleartextTraffic="false">
  <activity android:name=".MainActivity" android:exported="false"/>
+ <activity android:name=".GoogleAccountActivity" android:exported="false"/>
  <activity android:name=".DownloadActivity" android:exported="true" android:launchMode="singleTop">
  <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
  <intent-filter><action android:name="android.intent.action.SEND"/><category android:name="android.intent.category.DEFAULT"/><data android:mimeType="text/plain"/></intent-filter>
