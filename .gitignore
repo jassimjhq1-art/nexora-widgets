@@ -5,3 +5,8 @@ local.properties
 *.p12
 *.keystore
 .idea/
+
+# Never commit session exports
+cookies.txt
+*_cookies.txt
+*.cookies

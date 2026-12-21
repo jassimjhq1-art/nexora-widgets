@@ -10,3 +10,6 @@ The main interface is now a native downloader for permitted public individual Yo
 
 ### Third-party source and distribution
 The downloader includes GPL-3.0 youtubedl-android/FFmpeg AARs: https://github.com/yausername/youtubedl-android/tree/0.18.1 . Upstream build scripts and source are at that revision; yt-dlp source: https://github.com/yt-dlp/yt-dlp ; FFmpeg source: https://ffmpeg.org/download.html . The new download components require GPL-compatible distribution. Review upstream license obligations before redistributing binaries beyond personal testing.
+
+## Optional YouTube session (2.0.5)
+Users may explicitly choose their own Netscape-format cookie file from Android's document picker. Only unexpired youtube.com-domain rows are imported; saved state is encrypted with Android Keystore AES-GCM in private no-backup storage. A short-lived private plaintext file is passed to yt-dlp for YouTube requests, then removed; request remnants are cleaned on initialization. No cookie values are included in app diagnostics or GitHub releases. Delete the session in Settings. Authentication does not guarantee access, age verification, or download permission. Do not share session files or use another person's credentials.
