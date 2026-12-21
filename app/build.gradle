@@ -1,0 +1,27 @@
+plugins { id 'com.android.application' }
+android {
+    namespace 'com.nexora.widgets'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'com.nexora.widgets'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '1.0.0'
+        buildConfigField 'String', 'UPDATE_REPO', '"' + (System.getenv('GITHUB_REPOSITORY') ?: '') + '"'
+    }
+    buildFeatures { buildConfig true }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    signingConfigs {
+        release {
+            if (System.getenv('WIDGETS_KEYSTORE')) {
+                storeFile file(System.getenv('WIDGETS_KEYSTORE'))
+                storeType "PKCS12"
+                storePassword System.getenv('WIDGETS_KEY_PASSWORD')
+                keyAlias 'nexora'
+                keyPassword System.getenv('WIDGETS_KEY_PASSWORD')
+            }
+        }
+    }
+    buildTypes { release { if (System.getenv('WIDGETS_KEYSTORE')) signingConfig signingConfigs.release } }
+}

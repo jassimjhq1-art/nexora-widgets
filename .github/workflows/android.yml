@@ -1,0 +1,60 @@
+name: Android release
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Build and validate
+        env:
+          KEY_BASE64: ${{ secrets.WIDGETS_KEYSTORE_BASE64 }}
+          WIDGETS_KEY_PASSWORD: ${{ secrets.WIDGETS_KEY_PASSWORD }}
+        run: |
+          mkdir -p dist
+          if [ -n "$KEY_BASE64" ] && [ -n "$WIDGETS_KEY_PASSWORD" ]; then
+            export WIDGETS_KEYSTORE="$RUNNER_TEMP/nexora.p12"
+            printf '%s' "$KEY_BASE64" | base64 -d > "$WIDGETS_KEYSTORE"
+            chmod 600 "$WIDGETS_KEYSTORE"
+            gradle --no-daemon :app:assembleRelease :app:lintRelease
+            cp app/build/outputs/apk/release/app-release.apk dist/NexoraWidgets.apk
+            "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose dist/NexoraWidgets.apk
+            (cd dist && sha256sum NexoraWidgets.apk > NexoraWidgets.apk.sha256)
+            echo "SIGNED=true" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Signing secrets missing; building unsigned validation APK only."
+            gradle --no-daemon :app:assembleRelease :app:lintRelease
+            cp app/build/outputs/apk/release/app-release-unsigned.apk dist/NexoraWidgets-unsigned.apk
+            echo "SIGNED=false" >> "$GITHUB_ENV"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NexoraWidgets-build
+          path: dist/
+      - name: Publish signed release
+        if: env.SIGNED == 'true' && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v'))
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(sed -n "s/^[[:space:]]*versionName '\(.*\)'/\1/p" app/build.gradle)
+          test -n "$VERSION"
+          TAG="v$VERSION"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release already exists. Increase versionName and versionCode for updates."
+            exit 0
+          fi
+          gh release create "$TAG" dist/NexoraWidgets.apk dist/NexoraWidgets.apk.sha256 --target "$GITHUB_SHA" --title "Nexora Widgets $VERSION" --generate-notes
