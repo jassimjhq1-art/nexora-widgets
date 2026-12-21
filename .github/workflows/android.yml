@@ -70,4 +70,4 @@ jobs:
             echo "Release already exists. Increase versionName and versionCode for updates."
             exit 0
           fi
-          gh release create "$TAG" dist/NexoraWidgets.apk dist/NexoraWidgets.apk.sha256 --target "$GITHUB_SHA" --title "Nexora Widgets $VERSION" --generate-notes
+          gh release create "$TAG" dist/NexoraWidgets.apk dist/NexoraWidgets.apk.sha256 --target "$GITHUB_SHA" --title "Nexora Download $VERSION" --generate-notes

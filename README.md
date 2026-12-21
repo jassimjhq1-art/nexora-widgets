@@ -4,3 +4,9 @@ Build with GitHub Actions. Public releases contain the signed NexoraWidgets.apk.
 
 ## v1.1 Studio collection
 16 themes, 4 widget layouts, 8 font options including Cairo, Noto Kufi Arabic and Noto Naskh Arabic. Font files and OFL licenses are fetched from a pinned Google Fonts revision by `bash scripts/prepare-fonts.sh` before building. Run this script before building locally. Existing settings and application ID remain unchanged.
+
+## 2.0.0 — Nexora Download
+The main interface is now a native downloader for permitted public individual YouTube, Instagram and TikTok videos. It discovers available resolutions, downloads the selected format, merges audio/video with FFmpeg, and saves into Downloads/Nexora on Android 10+. It also supports share-to-app, audio-only M4A, local history, and cancellation. Existing widgets and the signed update path remain available in Settings. The release asset name and applicationId deliberately remain unchanged for existing installations. ARM64 only for this build. Downloads run in the app process; background completion after process death is not guaranteed. No cookies, account login, private media or DRM bypass. Site support varies.
+
+### Third-party source and distribution
+The downloader includes GPL-3.0 youtubedl-android/FFmpeg AARs: https://github.com/yausername/youtubedl-android/tree/0.18.1 . Upstream build scripts and source are at that revision; yt-dlp source: https://github.com/yt-dlp/yt-dlp ; FFmpeg source: https://ffmpeg.org/download.html . The new download components require GPL-compatible distribution. Review upstream license obligations before redistributing binaries beyond personal testing.

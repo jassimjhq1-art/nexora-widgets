@@ -2,8 +2,13 @@
  <uses-permission android:name="android.permission.INTERNET"/>
  <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
  <queries><intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent></queries>
- <application android:theme="@style/AppTheme" android:label="Nexora Widgets" android:icon="@drawable/logo" android:allowBackup="false" android:supportsRtl="true" android:usesCleartextTraffic="false">
- <activity android:name=".MainActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>
+ <application android:theme="@style/AppTheme" android:label="Nexora Download" android:extractNativeLibs="true" android:icon="@drawable/download_logo" android:allowBackup="false" android:supportsRtl="true" android:usesCleartextTraffic="false">
+ <activity android:name=".MainActivity" android:exported="false"/>
+ <activity android:name=".DownloadActivity" android:exported="true" android:launchMode="singleTop">
+ <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+ <intent-filter><action android:name="android.intent.action.SEND"/><category android:name="android.intent.category.DEFAULT"/><data android:mimeType="text/plain"/></intent-filter>
+ </activity>
+ <provider android:name="androidx.core.content.FileProvider" android:authorities="com.nexora.widgets.media" android:exported="false" android:grantUriPermissions="true"><meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/media_paths"/></provider>
  <activity android:name=".ConfigureActivity" android:exported="true"><intent-filter><action android:name="android.appwidget.action.APPWIDGET_CONFIGURE"/></intent-filter></activity>
  <receiver android:name=".Widgets" android:exported="false"><intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter><meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_info"/></receiver>
  <receiver android:name=".PinReceiver" android:exported="false"/>
