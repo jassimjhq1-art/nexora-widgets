@@ -56,7 +56,7 @@ public final class GoogleAccountActivity extends Ui {
    GetSignInWithGoogleOption option=new GetSignInWithGoogleOption.Builder(id).build();
    GetCredentialRequest req=new GetCredentialRequest.Builder().addCredentialOption(option).build();
    requestSignal=new CancellationSignal();busy=true;result.setText("جاري فتح اختيار الحساب الرسمي…");
-   manager.getCredentialAsync(this,req,requestSignal,getMainExecutor(),new CredentialManagerCallback<GetCredentialResponse,GetCredentialException>(){
+   manager.getCredentialAsync(this,req,requestSignal,androidx.core.content.ContextCompat.getMainExecutor(this),new CredentialManagerCallback<GetCredentialResponse,GetCredentialException>(){
     @Override public void onResult(GetCredentialResponse response){
      busy=false;if(isDestroyed())return;
      try{Credential c=response.getCredential();
@@ -72,7 +72,7 @@ public final class GoogleAccountActivity extends Ui {
  }
  private void signOut(){
   if(busy)return;selectedAccount="";result.setText("لم يتم اختيار حساب");
-  manager.clearCredentialStateAsync(new ClearCredentialStateRequest(),null,getMainExecutor(),new CredentialManagerCallback<Void,ClearCredentialException>(){
+  manager.clearCredentialStateAsync(new ClearCredentialStateRequest(),null,androidx.core.content.ContextCompat.getMainExecutor(this),new CredentialManagerCallback<Void,ClearCredentialException>(){
    @Override public void onResult(Void ignored){}
    @Override public void onError(ClearCredentialException ignored){}
   });
