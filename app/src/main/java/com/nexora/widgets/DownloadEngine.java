@@ -29,7 +29,9 @@ final class DownloadEngine {
  volatile Result result;
  volatile String status="ألصق رابط الفيديو للبدء", processId="";
  volatile int progress=-1, revision=0;
- volatile String diagnostic="";
+ volatile String diagnostic="", speed="", lastLink="";
+ volatile boolean ageRestricted=false;
+ static int fragments(Context c){int n=c.getSharedPreferences("downloads",0).getInt("fragments",4);return n==8?8:n==1?1:4;}
  volatile boolean busy=false,downloading=false,cancelled=false;
  private boolean initialized=false;
  private final java.util.concurrent.ExecutorService worker=java.util.concurrent.Executors.newSingleThreadExecutor();
@@ -70,7 +72,7 @@ final class DownloadEngine {
  static int resolution(VideoFormat f){int h=f.getHeight(),w=f.getWidth();return h>0&&w>0?Math.min(h,w):h;}
  static int score(VideoFormat f){return ("mp4".equals(f.getExt())?1000000:0)+(f.getVcodec()!=null&&f.getVcodec().startsWith("avc")?100000:0)+Math.min(50000,f.getTbr());}
  synchronized boolean analyze(Context context,String url){
-  if(busy)return false;Context c=context.getApplicationContext();busy=true;downloading=false;cancelled=false;diagnostic="";result=null;progress=-1;status="جاري تحليل الرابط…";revision++;
+  if(busy)return false;Context c=context.getApplicationContext();busy=true;downloading=false;cancelled=false;diagnostic="";speed="";ageRestricted=false;lastLink=url;result=null;progress=-1;status="جاري تحليل الرابط…";revision++;
   worker.execute(()->{try{init(c);VideoInfo info=YoutubeDL.getInstance().getInfo(request(url));if(cancelled)return;
    ArrayList<Choice> choices=new ArrayList<>();TreeMap<Integer,List<VideoFormat>> best=new TreeMap<>(Collections.reverseOrder());boolean hasAudio=false;
    if(info.getFormats()!=null)for(VideoFormat f:info.getFormats()){if(present(f.getAcodec()))hasAudio=true;if(!present(f.getVcodec())||!validId(f.getFormatId())||resolution(f)<=0)continue;best.computeIfAbsent(resolution(f),k->new ArrayList<>()).add(f);}
@@ -91,12 +93,12 @@ final class DownloadEngine {
  }
  synchronized boolean download(Context context,Result r,Choice choice){
   if(busy||r==null||choice==null)return false;
-  Context c=context.getApplicationContext();busy=true;downloading=true;cancelled=false;diagnostic="";progress=0;status="جاري تجهيز التنزيل…";processId="nexora-"+UUID.randomUUID();final String pid=processId;revision++;
+  Context c=context.getApplicationContext();busy=true;downloading=true;cancelled=false;diagnostic="";speed="";ageRestricted=false;lastLink=r.url;progress=0;status="جاري تجهيز التنزيل…";processId="nexora-"+UUID.randomUUID();final String pid=processId;revision++;
   worker.execute(()->{File dir=new File(c.getCacheDir(),pid);try{
    init(c);if(cancelled)return;if(!dir.mkdirs()&&!dir.isDirectory())throw new IOException("تعذر إنشاء مجلد التنزيل");
-   YoutubeDLRequest q=request(r.url).addOption("-f",choice.selector).addOption("-o",new File(dir,"media.%(ext)s").getAbsolutePath()).addOption("--no-mtime").addOption("--newline").addOption("--fragment-retries","3");
+   YoutubeDLRequest q=request(r.url).addOption("-f",choice.selector).addOption("-o",new File(dir,"media.%(ext)s").getAbsolutePath()).addOption("--no-mtime").addOption("--newline").addOption("--fragment-retries","3").addOption("--concurrent-fragments",Integer.toString(fragments(c)));
    if(choice.audio)q.addOption("-x").addOption("--audio-format","m4a");else q.addOption("--merge-output-format","mp4/mkv");
-   YoutubeDL.getInstance().execute(q,pid,(Float percent,Long eta,String line)->{if(percent!=null&&percent>=0)progress=Math.max(0,Math.min(99,percent.intValue()));status=line!=null&&line.contains("[Merger]")?"جاري دمج الصوت والفيديو":("جاري التنزيل · "+Math.max(0,progress)+"%"+(eta!=null&&eta>=0?" · "+eta+" ث":""));return Unit.INSTANCE;});
+   YoutubeDL.getInstance().execute(q,pid,(Float percent,Long eta,String line)->{if(percent!=null&&percent>=0)progress=Math.max(0,Math.min(99,percent.intValue()));if(line!=null){java.util.regex.Matcher m=java.util.regex.Pattern.compile("(?i)([0-9]+(?:\\.[0-9]+)?\\s*[KMGT]?i?B/s)").matcher(line);if(m.find())speed=m.group(1);}status=line!=null&&line.contains("[Merger]")?"جاري دمج الصوت والفيديو":("جاري التنزيل · "+Math.max(0,progress)+"%"+(eta!=null&&eta>=0?" · "+eta+" ث":""));return Unit.INSTANCE;});
    if(cancelled)return;File[] outputs=dir.listFiles(f->f.isFile()&&f.getName().matches("media\\.(mp4|mkv|webm|mov|m4a|mp3|aac|opus|ogg|flac|wav|3gp)"));
    if(outputs==null||outputs.length!=1||outputs[0].length()==0)throw new IOException("لم يتم العثور على ملف مكتمل");
    status="جاري الحفظ في الهاتف…";File output=outputs[0];String ext=output.getName().substring(output.getName().lastIndexOf('.')+1);String name=filename(r.title,ext);String mime=mime(ext);
@@ -124,6 +126,7 @@ final class DownloadEngine {
   if(info.length()>2400)info=info.substring(info.length()-2400);
   diagnostic=stage+" · Nexora "+BuildConfig.VERSION_NAME+" · yt-dlp "+ENGINE_VERSION+"\n"+info;
   String s=msg.toLowerCase(Locale.US);
+  if(s.contains("sign in to confirm your age")||s.contains("age-restricted")||s.contains("age restricted")){ageRestricted=true;return "هذا الفيديو يتطلب تحقق العمر من YouTube. افتحه في التطبيق الرسمي.";} 
   if(s.contains("drm"))return "الفيديو محمي بـ DRM ولا يمكن تنزيله عبر التطبيق.";
   if(s.contains("private video")||s.contains("login")||s.contains("sign in")||s.contains("sign-in")||s.contains("authentication"))return "المنصة تطلب تسجيل الدخول أو إذنًا للوصول. استخدم طريقة التنزيل الرسمية.";
   if(s.contains("403")||s.contains("forbidden"))return "الخادم رفض طلب تنزيل الملف (HTTP 403). افتح تفاصيل الخطأ لمعرفة السبب.";
