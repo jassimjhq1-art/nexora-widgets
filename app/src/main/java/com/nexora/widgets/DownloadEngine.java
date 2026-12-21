@@ -48,7 +48,22 @@ final class DownloadEngine {
  }
  static boolean site(String host,String domain){return host.equals(domain)||host.endsWith("."+domain);}
  static String platform(String u){String h=Uri.parse(u).getHost().toLowerCase(Locale.US);return h.equals("youtu.be")||site(h,"youtube.com")?"YouTube":site(h,"instagram.com")?"Instagram":"TikTok";}
- private void init(Context c)throws Exception{if(!initialized){YoutubeDL.getInstance().init(c);FFmpeg.getInstance().init(c);initialized=true;}}
+ private static final String ENGINE_VERSION="2026.12.12";
+ private void init(Context c)throws Exception{if(!initialized){installBundledEngine(c);YoutubeDL.getInstance().init(c);FFmpeg.getInstance().init(c);initialized=true;}}
+ private static void installBundledEngine(Context c)throws IOException{
+  File dir=new File(c.getNoBackupFilesDir(),"youtubedl-android/yt-dlp");
+  File target=new File(dir,"yt-dlp");
+  SharedPreferences prefs=c.getSharedPreferences("engine",0);
+  if(target.isFile()&&target.length()>0&&ENGINE_VERSION.equals(prefs.getString("bundledVersion","")))return;
+  if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("Cannot create engine directory");
+  File tmp=File.createTempFile("engine-",".tmp",dir);
+  try{try(InputStream in=c.getAssets().open("engine/yt-dlp");FileOutputStream out=new FileOutputStream(tmp)){
+   byte[] b=new byte[32768];int n;while((n=in.read(b))!=-1)out.write(b,0,n);out.getFD().sync();}
+   if(tmp.length()<100000)throw new IOException("Incomplete bundled engine");
+   java.nio.file.Files.move(tmp.toPath(),target.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING,java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+   prefs.edit().putString("bundledVersion",ENGINE_VERSION).apply();
+  }finally{tmp.delete();}
+ }
  private YoutubeDLRequest request(String url){return new YoutubeDLRequest(url).addOption("--no-playlist").addOption("--socket-timeout","20").addOption("--retries","2");}
  static boolean present(String s){return s!=null&&!s.isEmpty()&&!"none".equals(s);}
  static boolean validId(String id){return id!=null&&id.matches("[A-Za-z0-9_.-]{1,100}");}
@@ -107,7 +122,7 @@ final class DownloadEngine {
   StringBuilder relevant=new StringBuilder();for(String line:clean.split("\\r?\\n"))if(line.toLowerCase(Locale.US).contains("error")||line.toLowerCase(Locale.US).contains("warning"))relevant.append(line.trim()).append('\n');
   String info=relevant.length()>0?relevant.toString():clean;
   if(info.length()>2400)info=info.substring(info.length()-2400);
-  diagnostic=stage+" · Nexora "+BuildConfig.VERSION_NAME+"\n"+info;
+  diagnostic=stage+" · Nexora "+BuildConfig.VERSION_NAME+" · yt-dlp "+ENGINE_VERSION+"\n"+info;
   String s=msg.toLowerCase(Locale.US);
   if(s.contains("drm"))return "الفيديو محمي بـ DRM ولا يمكن تنزيله عبر التطبيق.";
   if(s.contains("private video")||s.contains("login")||s.contains("sign in")||s.contains("sign-in")||s.contains("authentication"))return "المنصة تطلب تسجيل الدخول أو إذنًا للوصول. استخدم طريقة التنزيل الرسمية.";

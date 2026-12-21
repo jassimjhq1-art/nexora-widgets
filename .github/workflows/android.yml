@@ -33,6 +33,8 @@ jobs:
           gradle-version: '8.9'
       - name: Prepare bundled OFL fonts
         run: bash scripts/prepare-fonts.sh
+      - name: Prepare pinned yt-dlp engine
+        run: bash scripts/prepare-engine.sh
       - name: Build and validate
         env:
           KEY_BASE64: ${{ secrets.WIDGETS_KEYSTORE_BASE64 }}
