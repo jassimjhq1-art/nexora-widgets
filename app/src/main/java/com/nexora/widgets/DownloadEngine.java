@@ -19,12 +19,14 @@ import kotlin.Unit;
 final class DownloadEngine {
  static final DownloadEngine INSTANCE=new DownloadEngine();
  static final class Choice {
-  final String label, selector; final boolean audio;
-  Choice(String label,String selector,boolean audio){this.label=label;this.selector=selector;this.audio=audio;}
+  final String label, selector; final boolean audio; final long bytes; final boolean estimated;
+  Choice(String label,String selector,boolean audio,long bytes,boolean estimated){this.label=label;this.selector=selector;this.audio=audio;this.bytes=bytes;this.estimated=estimated;}
+  String sizeText(){return bytes<=0?"الحجم غير متاح":(estimated?"≈ ":"")+formatBytes(bytes);}
+  String display(){return label+"  ·  "+sizeText();}
  }
  static final class Result {
-  final String title,url,platform; final List<Choice> options;
-  Result(String t,String u,String p,List<Choice> o){title=t;url=u;platform=p;options=Collections.unmodifiableList(o);}
+  final String title,url,platform,thumbnail; final List<Choice> options;
+  Result(String t,String u,String p,String image,List<Choice> o){title=t;url=u;platform=p;thumbnail=image==null?"":image;options=Collections.unmodifiableList(o);}
  }
  volatile Result result;
  volatile String status="ألصق رابط الفيديو للبدء", processId="";
@@ -71,43 +73,85 @@ final class DownloadEngine {
  static boolean validId(String id){return id!=null&&id.matches("[A-Za-z0-9_.-]{1,100}");}
  static int resolution(VideoFormat f){int h=f.getHeight(),w=f.getWidth();return h>0&&w>0?Math.min(h,w):h;}
  static int score(VideoFormat f){return ("mp4".equals(f.getExt())?1000000:0)+(f.getVcodec()!=null&&f.getVcodec().startsWith("avc")?100000:0)+Math.min(50000,f.getTbr());}
+ static int audioScore(VideoFormat f){return ("m4a".equals(f.getExt())?1000000:0)+Math.max(f.getAbr(),f.getTbr());}
+ static long bytesFor(VideoFormat f,int duration){if(f==null)return -1;if(f.getFileSize()>0)return f.getFileSize();if(f.getFileSizeApproximate()>0)return f.getFileSizeApproximate();int rate=f.getTbr()>0?f.getTbr():f.getAbr();return rate>0&&duration>0?Math.round(rate*125.0*duration):-1;}
+ static String formatBytes(long n){if(n>=1073741824L)return String.format(Locale.US,"%.2f GB",n/1073741824.0);return String.format(Locale.US,"%.1f MB",n/1048576.0);}
+ static final class Pending {
+  final String id,title,url,thumbnail;final Choice choice;final int percent;
+  Pending(String id,String title,String url,String thumbnail,Choice choice,int percent){this.id=id;this.title=title;this.url=url;this.thumbnail=thumbnail;this.choice=choice;this.percent=percent;}
+ }
+ static android.content.SharedPreferences jobs(Context c){return c.getSharedPreferences("pending_download",0);}
+ static Pending pending(Context c){try{JSONObject j=new JSONObject(jobs(c).getString("job",""));String id=j.getString("id");if(!id.matches("[0-9a-f-]{36}"))return null;return new Pending(id,j.getString("title"),validated(j.getString("url")),j.optString("thumbnail"),new Choice(j.getString("label"),j.getString("selector"),j.getBoolean("audio"),j.optLong("bytes",-1),j.optBoolean("estimated",true)),j.optInt("percent",0));}catch(Exception ex){return null;}}
+ static boolean persist(Context c,Pending p,int percent){try{JSONObject j=new JSONObject();j.put("id",p.id);j.put("title",p.title);j.put("url",p.url);j.put("thumbnail",p.thumbnail);j.put("label",p.choice.label);j.put("selector",p.choice.selector);j.put("audio",p.choice.audio);j.put("bytes",p.choice.bytes);j.put("estimated",p.choice.estimated);j.put("percent",Math.max(0,Math.min(99,percent)));return jobs(c).edit().putString("job",j.toString()).commit();}catch(Exception ex){return false;}}
+ static File jobDir(Context c,Pending p){return new File(new File(c.getNoBackupFilesDir(),"partial-downloads"),p.id);}
+ static void deleteTree(File dir){File[] list=dir.listFiles();if(list!=null)for(File f:list)deleteTree(f);dir.delete();}
+ static long diskBytes(File dir){if(dir.isFile())return dir.length();long n=0;File[] list=dir.listFiles();if(list!=null)for(File f:list)n+=diskBytes(f);return n;}
+ static boolean online(Context c){android.net.ConnectivityManager cm=(android.net.ConnectivityManager)c.getSystemService(Context.CONNECTIVITY_SERVICE);if(cm==null)return true;android.net.Network n=cm.getActiveNetwork();android.net.NetworkCapabilities caps=n==null?null:cm.getNetworkCapabilities(n);return caps!=null&&caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET);}
+ synchronized boolean discard(Context context){if(busy)return false;Pending p=pending(context);if(p==null)return false;if(!jobs(context).edit().remove("job").commit())return false;deleteTree(jobDir(context,p));progress=-1;status="تم حذف التحميل غير المكتمل";diagnostic="";revision++;return true;}
+ synchronized boolean resume(Context context){Pending p=pending(context);return !busy&&p!=null&&runJob(context,p,true);}
  synchronized boolean analyze(Context context,String url){
   if(busy)return false;Context c=context.getApplicationContext();busy=true;downloading=false;cancelled=false;diagnostic="";speed="";ageRestricted=false;lastLink=url;result=null;progress=-1;status="جاري تحليل الرابط…";revision++;
   worker.execute(()->{try{init(c);VideoInfo info=YoutubeDL.getInstance().getInfo(request(url));if(cancelled)return;
-   ArrayList<Choice> choices=new ArrayList<>();TreeMap<Integer,List<VideoFormat>> best=new TreeMap<>(Collections.reverseOrder());boolean hasAudio=false;
-   if(info.getFormats()!=null)for(VideoFormat f:info.getFormats()){if(present(f.getAcodec()))hasAudio=true;if(!present(f.getVcodec())||!validId(f.getFormatId())||resolution(f)<=0)continue;best.computeIfAbsent(resolution(f),k->new ArrayList<>()).add(f);}
-   if(!best.isEmpty()||info.getHeight()>0)choices.add(new Choice("أعلى جودة متوفرة","bv*+ba/b",false));
-   for(Map.Entry<Integer,List<VideoFormat>> e:best.entrySet()){
-    List<VideoFormat> candidates=e.getValue();candidates.sort((x,y)->Integer.compare(score(y)+(present(y.getAcodec())?2000000:0),score(x)+(present(x.getAcodec())?2000000:0)));
-    VideoFormat f=candidates.get(0);LinkedHashSet<String> selectors=new LinkedHashSet<>();
-    for(VideoFormat candidate:candidates){String id=candidate.getFormatId();if(present(candidate.getAcodec()))selectors.add(id);else if(hasAudio){selectors.add(id+"+ba[ext=m4a]");selectors.add(id+"+ba");}}
-    if(selectors.isEmpty())continue;String sel=String.join("/",selectors);
-    String tag=e.getKey()+"p"+(e.getKey()>=2160?" · 4K":e.getKey()>=1440?" · 2K":e.getKey()>=1080?" · Full HD":e.getKey()>=720?" · HD":"");
-    if(f.getWidth()>0&&f.getHeight()>0)tag+="  ("+f.getWidth()+"×"+f.getHeight()+")";
-    choices.add(new Choice(tag,sel,false));}
-   if(hasAudio)choices.add(new Choice("صوت فقط · M4A","ba/b",true));
+   ArrayList<Choice> choices=new ArrayList<>();TreeMap<Integer,List<VideoFormat>> best=new TreeMap<>(Collections.reverseOrder());VideoFormat audio=null;
+   if(info.getFormats()!=null)for(VideoFormat f:info.getFormats()){
+    if(!validId(f.getFormatId()))continue;
+    if(present(f.getAcodec())&&!present(f.getVcodec())){if(audio==null||audioScore(f)>audioScore(audio))audio=f;}
+    if(!present(f.getVcodec())||resolution(f)<=0)continue;
+    best.computeIfAbsent(resolution(f),k->new ArrayList<>()).add(f);
+   }
+   final VideoFormat audioTrack=audio;int duration=info.getDuration();
+   for(Map.Entry<Integer,List<VideoFormat>> row:best.entrySet()){
+    List<VideoFormat> candidates=row.getValue();candidates.sort((x,y)->Integer.compare(score(y)+(present(y.getAcodec())?2000000:0),score(x)+(present(x.getAcodec())?2000000:0)));
+    VideoFormat f=null;for(VideoFormat candidate:candidates){if(present(candidate.getAcodec())||audioTrack!=null){f=candidate;break;}}
+    if(f==null)continue;boolean merge=!present(f.getAcodec());
+    String sel=f.getFormatId()+(merge?"+"+audioTrack.getFormatId():"");
+    long size=bytesFor(f,duration),audioSize=merge?bytesFor(audioTrack,duration):0;
+    if(size<=0||(merge&&audioSize<=0))size=-1;else size+=audioSize;
+    boolean estimate=merge||f.getFileSize()<=0;
+    String tag=row.getKey()+"p"+(row.getKey()>=2160?" · 4K":row.getKey()>=1440?" · 2K":row.getKey()>=1080?" · Full HD":row.getKey()>=720?" · HD":"");
+    if(f.getWidth()>0&&f.getHeight()>0)tag+=" ("+f.getWidth()+"×"+f.getHeight()+")";
+    choices.add(new Choice(tag,sel,false,size,estimate));
+   }
+   if(choices.isEmpty()&&validId(info.getFormatId())&&info.getHeight()>0){long n=info.getFileSize()>0?info.getFileSize():info.getFileSizeApproximate();choices.add(new Choice(info.getHeight()+"p",info.getFormatId(),false,n,info.getFileSize()<=0));}
+   if(!choices.isEmpty()){Choice top=choices.get(0);choices.add(0,new Choice("أعلى جودة متوفرة",top.selector,false,top.bytes,top.estimated));}
+   if(audioTrack!=null)choices.add(new Choice("صوت فقط · M4A",audioTrack.getFormatId(),true,bytesFor(audioTrack,duration),!"m4a".equals(audioTrack.getExt())||audioTrack.getFileSize()<=0));
+   else if(info.getFormats()!=null){for(VideoFormat f:info.getFormats()){if(validId(f.getFormatId())&&present(f.getAcodec())){choices.add(new Choice("صوت فقط · M4A",f.getFormatId(),true,bytesFor(f,duration),true));break;}}}
    if(choices.isEmpty())throw new IOException("لم يتم العثور على صيغة فيديو قابلة للتنزيل");
-   result=new Result(info.getTitle()==null?"فيديو":info.getTitle(),url,platform(url),choices);status="تم التحليل · اختر الجودة";progress=-1;
+   result=new Result(info.getTitle()==null?"فيديو":info.getTitle(),url,platform(url),info.getThumbnail(),choices);status="تم التحليل · اختر الجودة";progress=-1;
   }catch(Exception e){status=cancelled?"تم الإلغاء":recordError(e,"تحليل الرابط");}finally{busy=false;revision++;}});
   return true;
  }
  synchronized boolean download(Context context,Result r,Choice choice){
-  if(busy||r==null||choice==null)return false;
-  Context c=context.getApplicationContext();busy=true;downloading=true;cancelled=false;diagnostic="";speed="";ageRestricted=false;lastLink=r.url;progress=0;status="جاري تجهيز التنزيل…";processId="nexora-"+UUID.randomUUID();final String pid=processId;revision++;
-  worker.execute(()->{File dir=new File(c.getCacheDir(),pid);try{
+  if(busy||r==null||choice==null)return false;Pending existing=pending(context);
+  if(existing!=null){status="يوجد تنزيل غير مكتمل. استأنفه أو احذفه أولًا.";revision++;return false;}
+  Pending p=new Pending(UUID.randomUUID().toString(),r.title,r.url,r.thumbnail,choice,0);
+  if(!persist(context,p,0)){status="تعذر حفظ مهمة التنزيل";revision++;return false;}
+  return runJob(context,p,false);
+ }
+ private boolean runJob(Context context,Pending job,boolean resume){
+  Context c=context.getApplicationContext();if(!online(c)){status="لا يوجد اتصال بالإنترنت. مهمة التنزيل محفوظة للاستئناف.";revision++;return false;}
+  busy=true;downloading=true;cancelled=false;diagnostic="";speed="";ageRestricted=false;lastLink=job.url;progress=resume?job.percent:0;status=resume?"جاري استئناف التنزيل…":"جاري تجهيز التنزيل…";processId="nexora-"+UUID.randomUUID();final String pid=processId;revision++;
+  worker.execute(()->{File dir=jobDir(c,job);boolean completed=false;final long[] savedAt={0};try{
    init(c);if(cancelled)return;if(!dir.mkdirs()&&!dir.isDirectory())throw new IOException("تعذر إنشاء مجلد التنزيل");
-   YoutubeDLRequest q=request(r.url).addOption("-f",choice.selector).addOption("-o",new File(dir,"media.%(ext)s").getAbsolutePath()).addOption("--no-mtime").addOption("--newline").addOption("--fragment-retries","3").addOption("--concurrent-fragments",Integer.toString(fragments(c)));
-   if(choice.audio)q.addOption("-x").addOption("--audio-format","m4a");else q.addOption("--merge-output-format","mp4/mkv");
-   YoutubeDL.getInstance().execute(q,pid,(Float percent,Long eta,String line)->{if(percent!=null&&percent>=0)progress=Math.max(0,Math.min(99,percent.intValue()));if(line!=null){java.util.regex.Matcher m=java.util.regex.Pattern.compile("(?i)([0-9]+(?:\\.[0-9]+)?\\s*[KMGT]?i?B/s)").matcher(line);if(m.find())speed=m.group(1);}status=line!=null&&line.contains("[Merger]")?"جاري دمج الصوت والفيديو":("جاري التنزيل · "+Math.max(0,progress)+"%"+(eta!=null&&eta>=0?" · "+eta+" ث":""));return Unit.INSTANCE;});
+   YoutubeDLRequest q=request(job.url).addOption("-f",job.choice.selector).addOption("-o",new File(dir,"media.%(ext)s").getAbsolutePath()).addOption("--no-mtime").addOption("--newline").addOption("--continue").addOption("--part").addOption("--abort-on-unavailable-fragments").addOption("--fragment-retries","5").addOption("--retry-sleep","exp=1:8").addOption("--concurrent-fragments",Integer.toString(resume?1:fragments(c)));
+   if(job.choice.audio)q.addOption("-x").addOption("--audio-format","m4a");else q.addOption("--merge-output-format","mp4/mkv");
+   YoutubeDL.getInstance().execute(q,pid,(Float percent,Long eta,String line)->{
+    if(cancelled)return Unit.INSTANCE;
+    if(percent!=null&&percent>=0)progress=Math.max(0,Math.min(99,percent.intValue()));
+    if(line!=null){java.util.regex.Matcher m=java.util.regex.Pattern.compile("(?i)([0-9]+(?:\\.[0-9]+)?\\s*[KMGT]?i?B/s)").matcher(line);if(m.find())speed=m.group(1);}
+    status=line!=null&&line.contains("[Merger]")?"جاري دمج الصوت والفيديو":("جاري التنزيل · "+Math.max(0,progress)+"%"+(eta!=null&&eta>=0?" · "+eta+" ث":""));
+    long now=android.os.SystemClock.elapsedRealtime();if(now-savedAt[0]>2500){persist(c,job,progress);savedAt[0]=now;}
+    return Unit.INSTANCE;
+   });
    if(cancelled)return;File[] outputs=dir.listFiles(f->f.isFile()&&f.getName().matches("media\\.(mp4|mkv|webm|mov|m4a|mp3|aac|opus|ogg|flac|wav|3gp)"));
    if(outputs==null||outputs.length!=1||outputs[0].length()==0)throw new IOException("لم يتم العثور على ملف مكتمل");
-   status="جاري الحفظ في الهاتف…";File output=outputs[0];String ext=output.getName().substring(output.getName().lastIndexOf('.')+1);String name=filename(r.title,ext);String mime=mime(ext);
-   Uri uri=save(c,output,name,mime);remember(c,r.title,choice.label,uri.toString(),mime,output.length());progress=100;status="اكتمل التنزيل · "+name;
-  }catch(Exception e){status=cancelled?"تم إلغاء التنزيل":recordError(e,"تنزيل الملف");progress=-1;}
-  finally{File[] tmp=dir.listFiles();if(tmp!=null)for(File f:tmp)f.delete();dir.delete();if(cancelled){status="تم الإلغاء";progress=-1;}processId="";downloading=false;busy=false;revision++;}});
+   status="جاري الحفظ في الهاتف…";File output=outputs[0];String ext=output.getName().substring(output.getName().lastIndexOf('.')+1);String name=filename(job.title,ext);String mime=mime(ext);
+   Uri uri=save(c,output,name,mime);remember(c,job.title,job.choice.label,uri.toString(),mime,output.length());completed=true;progress=100;status="اكتمل التنزيل · "+name;
+  }catch(Exception ex){if(!cancelled){status=recordError(ex,"تنزيل الملف")+" · تم الاحتفاظ بما أمكن من الأجزاء.";} }
+  finally{if(completed){jobs(c).edit().remove("job").commit();deleteTree(dir);}else{persist(c,job,progress);if(cancelled)status="تم إيقاف التنزيل مؤقتًا. اضغط استئناف."; }processId="";speed="";downloading=false;busy=false;revision++;}});
   return true;
  }
- void cancel(){if(!busy||!downloading)return;cancelled=true;status="جاري الإلغاء…";String id=processId;if(!id.isEmpty())new Thread(()->{try{YoutubeDL.getInstance().destroyProcessById(id);}catch(Exception ignored){}}).start();}
+ void cancel(){if(!busy||!downloading)return;cancelled=true;status="جاري الإيقاف المؤقت…";String id=processId;if(!id.isEmpty())new Thread(()->{try{YoutubeDL.getInstance().destroyProcessById(id);}catch(Exception ignored){}}).start();}
  static String filename(String title,String ext){String safe=title.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]","_").trim();if(safe.isEmpty())safe="Nexora";if(safe.length()>85)safe=safe.substring(0,85);return safe+"-"+System.currentTimeMillis()+"."+ext;}
  static String mime(String ext){switch(ext){case "m4a":return "audio/mp4";case "mp3":return "audio/mpeg";case "aac":return "audio/aac";case "opus":case "ogg":return "audio/ogg";case "flac":return "audio/flac";case "wav":return "audio/wav";case "mkv":return "video/x-matroska";case "webm":return "video/webm";case "mov":return "video/quicktime";case "3gp":return "video/3gpp";default:return "video/mp4";}}
  static Uri save(Context c,File f,String name,String mime)throws IOException{
@@ -132,7 +176,7 @@ final class DownloadEngine {
   if(s.contains("403")||s.contains("forbidden"))return "الخادم رفض طلب تنزيل الملف (HTTP 403). افتح تفاصيل الخطأ لمعرفة السبب.";
   if(s.contains("429")||s.contains("too many requests"))return "الخادم يحد من الطلبات مؤقتًا (429). حاول لاحقًا.";
   if(s.contains("requested format")||s.contains("no video formats")||s.contains("format is not available"))return "الصيغة المختارة لم تعد متاحة. أعد تحليل الرابط واختر جودة متوفرة.";
-  if(s.contains("timed out")||s.contains("timeout")||s.contains("network is unreachable")||s.contains("connection reset"))return "تعذر الاتصال أثناء العملية. تحقق من الشبكة وأعد المحاولة.";
+  if(s.contains("no address associated with hostname")||s.contains("temporary failure in name resolution")||s.contains("name or service not known")||s.contains("timed out")||s.contains("timeout")||s.contains("network is unreachable")||s.contains("connection reset"))return "انقطع الاتصال أو تعذر الوصول إلى DNS. أعد الاتصال ثم اضغط استئناف.";
   if(s.contains("no space left")||s.contains("enospc"))return "مساحة التخزين غير كافية.";
   if(s.contains("ffmpeg")||s.contains("ffprobe"))return "مشكلة في معالجة الصوت والفيديو. افتح تفاصيل الخطأ.";
   if(s.contains("404")||s.contains("not available"))return "الملف أو الفيديو غير متاح حاليًا. افتح تفاصيل الخطأ.";
