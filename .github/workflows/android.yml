@@ -41,14 +41,14 @@ jobs:
             export WIDGETS_KEYSTORE="$RUNNER_TEMP/nexora.p12"
             printf '%s' "$KEY_BASE64" | base64 -d > "$WIDGETS_KEYSTORE"
             chmod 600 "$WIDGETS_KEYSTORE"
-            gradle --no-daemon :app:assembleRelease :app:lintRelease
+            gradle --no-daemon :app:assembleRelease :app:lintRelease || { find app/build -name lint-results-release.txt -exec cat {} \; ; exit 1; }
             cp app/build/outputs/apk/release/app-release.apk dist/NexoraWidgets.apk
             "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose dist/NexoraWidgets.apk
             (cd dist && sha256sum NexoraWidgets.apk > NexoraWidgets.apk.sha256)
             echo "SIGNED=true" >> "$GITHUB_ENV"
           else
             echo "::warning::Signing secrets missing; building unsigned validation APK only."
-            gradle --no-daemon :app:assembleRelease :app:lintRelease
+            gradle --no-daemon :app:assembleRelease :app:lintRelease || { find app/build -name lint-results-release.txt -exec cat {} \; ; exit 1; }
             cp app/build/outputs/apk/release/app-release-unsigned.apk dist/NexoraWidgets-unsigned.apk
             echo "SIGNED=false" >> "$GITHUB_ENV"
           fi
