@@ -31,6 +31,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+      - name: Prepare bundled OFL fonts
+        run: bash scripts/prepare-fonts.sh
       - name: Build and validate
         env:
           KEY_BASE64: ${{ secrets.WIDGETS_KEYSTORE_BASE64 }}
