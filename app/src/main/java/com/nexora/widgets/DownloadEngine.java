@@ -11,6 +11,7 @@ import com.yausername.youtubedl_android.YoutubeDLRequest;
 import com.yausername.youtubedl_android.mapper.VideoInfo;
 import com.yausername.youtubedl_android.mapper.VideoFormat;
 import com.yausername.ffmpeg.FFmpeg;
+import com.yausername.aria2c.Aria2c;
 import java.io.*;
 import java.util.*;
 import org.json.*;
@@ -33,7 +34,8 @@ final class DownloadEngine {
  volatile int progress=-1, revision=0;
  volatile String diagnostic="", speed="", lastLink="";
  volatile boolean ageRestricted=false;
- static int fragments(Context c){int n=c.getSharedPreferences("downloads",0).getInt("fragments",4);return n==8?8:n==1?1:4;}
+ static int fragments(Context c){int n=c.getSharedPreferences("downloads",0).getInt("fragments",16);return n==1||n==4||n==8||n==16?n:16;}
+ private boolean ariaReady=false;
  volatile boolean busy=false,downloading=false,cancelled=false;
  private boolean initialized=false;
  private final java.util.concurrent.ExecutorService worker=java.util.concurrent.Executors.newSingleThreadExecutor();
@@ -53,7 +55,7 @@ final class DownloadEngine {
  static boolean site(String host,String domain){return host.equals(domain)||host.endsWith("."+domain);}
  static String platform(String u){String h=Uri.parse(u).getHost().toLowerCase(Locale.US);return h.equals("youtu.be")||site(h,"youtube.com")?"YouTube":site(h,"instagram.com")?"Instagram":"TikTok";}
  private static final String ENGINE_VERSION="2026.12.12";
- private void init(Context c)throws Exception{if(!initialized){YoutubeSession.cleanup(c);installBundledEngine(c);YoutubeDL.getInstance().init(c);FFmpeg.getInstance().init(c);initialized=true;}}
+ private void init(Context c)throws Exception{if(!initialized){YoutubeSession.cleanup(c);installBundledEngine(c);YoutubeDL.getInstance().init(c);FFmpeg.getInstance().init(c);try{Aria2c.getInstance().init(c);ariaReady=new File(c.getApplicationInfo().nativeLibraryDir,"libaria2c.so").isFile();}catch(Exception|LinkageError ignored){ariaReady=false;}initialized=true;}}
  private static void installBundledEngine(Context c)throws IOException{
   File dir=new File(c.getNoBackupFilesDir(),"youtubedl-android/yt-dlp");
   File target=new File(dir,"yt-dlp");
@@ -84,6 +86,30 @@ final class DownloadEngine {
  static Pending pending(Context c){try{JSONObject j=new JSONObject(jobs(c).getString("job",""));String id=j.getString("id");if(!id.matches("[0-9a-f-]{36}"))return null;return new Pending(id,j.getString("title"),validated(j.getString("url")),j.optString("thumbnail"),new Choice(j.getString("label"),j.getString("selector"),j.getBoolean("audio"),j.optLong("bytes",-1),j.optBoolean("estimated",true)),j.optInt("percent",0));}catch(Exception ex){return null;}}
  static boolean persist(Context c,Pending p,int percent){try{JSONObject j=new JSONObject();j.put("id",p.id);j.put("title",p.title);j.put("url",p.url);j.put("thumbnail",p.thumbnail);j.put("label",p.choice.label);j.put("selector",p.choice.selector);j.put("audio",p.choice.audio);j.put("bytes",p.choice.bytes);j.put("estimated",p.choice.estimated);j.put("percent",Math.max(0,Math.min(99,percent)));return jobs(c).edit().putString("job",j.toString()).commit();}catch(Exception ex){return false;}}
  static File jobDir(Context c,Pending p){return new File(new File(c.getNoBackupFilesDir(),"partial-downloads"),p.id);}
+
+ private boolean selectAria(File dir,boolean resume,int connections)throws IOException{
+  // Keep the same downloader across retries: native and aria2 have different partial-file layouts.
+  File mode=new File(dir,"transfer-engine");
+  if(mode.isFile()){
+   try(BufferedReader reader=new BufferedReader(new FileReader(mode))){
+    String saved=reader.readLine();
+    if("aria2".equals(saved)){if(!ariaReady)throw new IOException("محرك aria2 غير متاح لاستكمال هذا الملف");return true;}
+    return false;
+   }
+  }
+  File[] existing=dir.listFiles();
+  boolean use=ariaReady&&connections>1&&existing!=null&&existing.length==0;
+  // Older versions have no marker. Preserve any existing native fragments.
+  try(FileOutputStream out=new FileOutputStream(mode)){out.write((use?"aria2\n":"native\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));out.getFD().sync();}
+  return use;
+ }
+ static final java.util.regex.Pattern NATIVE_SPEED=java.util.regex.Pattern.compile("(?i)([0-9]+(?:\\.[0-9]+)?\\s*[KMGT]?i?B/s)");
+ static final java.util.regex.Pattern ARIA_SPEED=java.util.regex.Pattern.compile("(?i)\\bDL:\\s*([0-9]+(?:\\.[0-9]+)?\\s*[KMGT]?i?B)(?:/s)?");
+ static final java.util.regex.Pattern ARIA_ETA=java.util.regex.Pattern.compile("ETA:(?:(\\d+)h)?(?:(\\d+)m)?(?:(\\d+)s)?");
+ static long ariaEta(String line,long fallback){
+  java.util.regex.Matcher m=ARIA_ETA.matcher(line);if(!m.find())return fallback;
+  try{return (m.group(1)==null?0:Long.parseLong(m.group(1))*3600)+(m.group(2)==null?0:Long.parseLong(m.group(2))*60)+(m.group(3)==null?0:Long.parseLong(m.group(3)));}catch(NumberFormatException ex){return fallback;}
+ }
  static void deleteTree(File dir){File[] list=dir.listFiles();if(list!=null)for(File f:list)deleteTree(f);dir.delete();}
  static long diskBytes(File dir){if(dir.isFile())return dir.length();long n=0;File[] list=dir.listFiles();if(list!=null)for(File f:list)n+=diskBytes(f);return n;}
  static boolean online(Context c){android.net.ConnectivityManager cm=(android.net.ConnectivityManager)c.getSystemService(Context.CONNECTIVITY_SERVICE);if(cm==null)return true;android.net.Network n=cm.getActiveNetwork();android.net.NetworkCapabilities caps=n==null?null:cm.getNetworkCapabilities(n);return caps!=null&&caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET);}
@@ -134,13 +160,27 @@ final class DownloadEngine {
   worker.execute(()->{File dir=jobDir(c,job);boolean completed=false;File session=null;final long[] savedAt={0};try{
    init(c);if(cancelled)return;if(!dir.mkdirs()&&!dir.isDirectory())throw new IOException("تعذر إنشاء مجلد التنزيل");
    session=YoutubeSession.openForRequest(c,job.url);
-   YoutubeDLRequest q=request(job.url,session).addOption("-f",job.choice.selector).addOption("-o",new File(dir,"media.%(ext)s").getAbsolutePath()).addOption("--no-mtime").addOption("--newline").addOption("--continue").addOption("--part").addOption("--abort-on-unavailable-fragments").addOption("--fragment-retries","5").addOption("--retry-sleep","exp=1:8").addOption("--concurrent-fragments",Integer.toString(resume?1:fragments(c)));
+   YoutubeDLRequest q=request(job.url,session).addOption("-f",job.choice.selector).addOption("-o",new File(dir,"media.%(ext)s").getAbsolutePath()).addOption("--no-mtime").addOption("--newline").addOption("--continue").addOption("--part").addOption("--abort-on-unavailable-fragments").addOption("--fragment-retries","5").addOption("--retry-sleep","exp=1:8").addOption("--retry-sleep","fragment:exp=1:8").addOption("--buffer-size","256K");
+   int connections=fragments(c);
+   boolean aria=selectAria(dir,resume,connections);
+   int fragmentCount=resume?Math.min(8,connections):connections;
+   q.addOption("--concurrent-fragments",Integer.toString(fragmentCount));
+   if(aria){
+    q.addOption("--downloader","libaria2c.so").addOption("--downloader","dash,m3u8:native");
+    q.addOption("--downloader-args","aria2c:-x "+connections+" -s "+connections+" -j 1 --min-split-size=1M --max-tries=3 --retry-wait=3 --connect-timeout=15 --timeout=20 --auto-save-interval=2 --file-allocation=none --stop-with-process="+android.os.Process.myPid());
+   }
+   status=aria?"محرك Turbo · جاري تجهيز النقل":"محرك yt-dlp · جاري تجهيز النقل";
    if(job.choice.audio)q.addOption("-x").addOption("--audio-format","m4a");else q.addOption("--merge-output-format","mp4/mkv");
    YoutubeDL.getInstance().execute(q,pid,(Float percent,Long eta,String line)->{
     if(cancelled)return Unit.INSTANCE;
     if(percent!=null&&percent>=0)progress=Math.max(0,Math.min(99,percent.intValue()));
-    if(line!=null){java.util.regex.Matcher m=java.util.regex.Pattern.compile("(?i)([0-9]+(?:\\.[0-9]+)?\\s*[KMGT]?i?B/s)").matcher(line);if(m.find())speed=m.group(1);}
-    status=line!=null&&line.contains("[Merger]")?"جاري دمج الصوت والفيديو":("جاري التنزيل · "+Math.max(0,progress)+"%"+(eta!=null&&eta>=0?" · "+eta+" ث":""));
+    long seconds=eta==null?-1:eta;
+    if(line!=null){
+     java.util.regex.Matcher m=NATIVE_SPEED.matcher(line),am=ARIA_SPEED.matcher(line);
+     if(m.find())speed=m.group(1);else if(am.find()){speed=am.group(1)+"/s";seconds=ariaEta(line,seconds);}
+    }
+    boolean merging=line!=null&&(line.contains("[Merger]")||line.contains("[ExtractAudio]"));
+    status=merging?"جاري معالجة الصوت والفيديو":("جاري التنزيل · "+Math.max(0,progress)+"%"+(seconds>=0?" · "+seconds+" ث":""));
     long now=android.os.SystemClock.elapsedRealtime();if(now-savedAt[0]>2500){persist(c,job,progress);savedAt[0]=now;}
     return Unit.INSTANCE;
    });
@@ -162,7 +202,7 @@ final class DownloadEngine {
   }
   File base=c.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);File dir=base!=null?new File(base,"Nexora"):new File(c.getFilesDir(),"media");if(!dir.mkdirs()&&!dir.isDirectory())throw new IOException("تعذر إنشاء المجلد");File dest=new File(dir,name);try(FileOutputStream os=new FileOutputStream(dest)){copy(f,os);}return FileProvider.getUriForFile(c,"com.nexora.widgets.media",dest);
  }
- static void copy(File f,OutputStream out)throws IOException{try(InputStream in=new FileInputStream(f)){byte[] b=new byte[65536];int n;while((n=in.read(b))!=-1)out.write(b,0,n);}}
+ static void copy(File f,OutputStream out)throws IOException{try(InputStream in=new FileInputStream(f)){byte[] b=new byte[1048576];int n;while((n=in.read(b))!=-1)out.write(b,0,n);}}
  String recordError(Exception e,String stage,boolean authenticated){
   String msg=e.getMessage();if(msg==null||msg.trim().isEmpty())msg=e.getClass().getSimpleName();
   String clean=msg.replaceAll("(?i)https?://[^\\s<>\"']+","[URL]").replaceAll("(?i)(cookie|authorization|token|password)\\s*[:=]\\s*[^\\r\\n]+","$1=[hidden]");
